@@ -1,0 +1,61 @@
+#!/bin/bash
+
+set -Cue -o pipefail
+echo $$ # 呼び出し元のpodman_execに自pidを通知する
+
+podman_exec_pid="$1" # podman_execプロセスのpid
+ARGS=("$@")
+ARGS=("${ARGS[@]:1:${#ARGS[@]}-2}") # 検索除けのために付け足した最後の要素 -- を除く
+
+escape_regex(){
+    local str
+    str=$(echo "$*" | sed -E 's/ +/ /g')
+    str="${str//\\/\\\?}" # \ → \?
+    str="${str//\?/\\\?}" # \? → \\?
+    str="${str//\./\\\.}"
+    str="${str//\^/\\\^}"
+    str="${str//\$/\\\$}"
+    str="${str//\|/\\\|}"
+    str="${str//\[/\\\[}"
+    str="${str//\]/\\\]}"
+    str="${str//\(/\\\(}"
+    str="${str//\)/\\\)}"
+    str="${str//\{/\\\{}"
+    str="${str//\}/\\\}}"
+    str="${str//\+/\\\+}"
+    str="${str//\*/\\\*}"
+    str="${str//\"/\"?}"
+    str="${str//\'/\'?}"
+    str="${str// / +}"
+    echo "$str"
+}
+
+
+# podman_execスクリプトの実行中、ループして待機する
+while kill -0 "$podman_exec_pid" 2>/dev/null; do
+    sleep 5
+done
+
+# ループを抜けたら（podman_execスクリプトのプロセスが消えたら）、podman exec "$@" で起動したプロセスを終了させる。
+# コマンドライン引数の要素を前方から削りながら、完全一致するプロセスを探す (ver.1.1)
+for ((i = 0; i < ${#ARGS[@]}; i++)); do
+    command_line=
+    for ((j = i; j < ${#ARGS[@]}; j++)); do
+        command_line="${command_line:+$command_line }${ARGS[j]}"
+    done
+
+    # pgrep/pkill コマンドのコマンドラインは空白文字の数やクォートの有無が揺らぐので、正規表現を使ってこれらの揺らぎを吸収する。
+    command_line=$(escape_regex "$command_line")
+
+    # 強制終了する対象プロセスを吟味する。podman exec起動時の引数を含み、かつ、"podman exec"を含まないこと。
+    [ "${command_line// /}" ] || break
+    candidate=$(pgrep -fx --newest -- "(.* +)?$command_line") || continue
+    candidate=$(ps --no-header -o cmd "$candidate" | grep -vE '(podman_exec|podman +exec)') || continue
+
+    # pgrep -fx で、コマンドライン全体に一致するプロセスを見つけたら、SIGTERMを試行してループを抜ける(break)。SIGTERMの成否は問わない。
+    # shellcheck disable=SC2046
+    ppid=$(pgrep -fx --newest -- "$(escape_regex "$candidate")") || true
+    # shellcheck disable=SC2046
+    kill $ppid $(ps -o pid= --ppid $ppid) || true
+    break
+done

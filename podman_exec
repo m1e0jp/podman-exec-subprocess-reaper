@@ -1,0 +1,44 @@
+#!/bin/bash
+
+##: Usase: podman_exec [OPTIONS ...] CONTAINER COMMAND [ARGS...]
+##:: This is a wrapper script for "podman exec" command.
+##:: It ensures container subprocesses receive SIGTERM when the Podman exec process is terminated.
+##:: (Standard podman exec does not propagate signals to container subprocesses as of v4.9.4.)
+##:: NOTE:
+##::       This script uses pgrep to select processes to terminate.
+##::   If multiple processes share the same command line, there is a risk
+##::   of unintentionally terminating anyone of them.
+##::       To avoid this, include a unique string in the command executed
+##::   via podman exec, such as by adding a dummy option.
+#
+#      強制終了するプロセスの選定に pgrep を使用しています。
+#      そのため、同じコマンドラインをもつ複数のプロセスが存在すると、
+#      意図せずそれらうちのプロセスを終了させてしまうリスクがあります。
+#      これを避けるには、podman exec で起動するコマンドにダミーのオプションを
+#      設定するなどして、一意の文字列を含めてください。
+#
+
+# 2025-08-06 ver.1.0b m1e0jp 
+# 2025-08-09 ver.1.1a
+# 2025-09-02 ver 2.0 サブプロセス回収用のサブプロセスを setsid で別のプロセスグループで実行
+
+set -Cue -o pipefail
+self_pid=$$
+self_dir=$(cd -- "${0%/*}/" && pwd)
+
+# このスクリプトが SIGKILL で止められても問題ないように、サブプロセス回収用のサブプロセスを独立させておく。
+exec {fd}< <(setsid --fork "$self_dir"/podman_exec_reaper $self_pid "$@" ---)
+reaper=$(head -n1 <&$fd)
+
+# ★★★目的の処理を呼び出す★★★
+podman exec "$@" &
+wait
+ret=$?
+
+# podman_exec_reaper を回収
+{
+    kill $reaper
+    sync
+} #2>/dev/null
+
+exit "$ret"
