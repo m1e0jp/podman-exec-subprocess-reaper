@@ -31,14 +31,13 @@ exec {fd}< <(setsid --fork "$self_dir"/podman_exec_reaper $self_pid "$@" ---)
 reaper=$(head -n1 <&$fd)
 
 # ★★★目的の処理を呼び出す★★★
-podman exec "$@" &
-wait
+podman exec "$@"
 ret=$?
 
 # podman_exec_reaper を回収
 {
     kill $reaper
     sync
-} #2>/dev/null
+} 2>/dev/null
 
-exit "$ret"
+exit $ret
